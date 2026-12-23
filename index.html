@@ -156,6 +156,11 @@
   let rotY = 0, zoom = 1, sparklePhase = 0;
   let dragging = false, lastX = 0, lastY = 0, pinchDist = 0;
   let treePoints = [], ornaments = [], snow = [], stars = [], ribbon = [];
+  let introStart = performance.now();
+  const INTRO_MS = 10000;
+  const smooth = x => { const v = clamp(x, 0, 1); return v * v * (3 - 2 * v); };
+  const introProgress = now => smooth((now - introStart) / INTRO_MS);
+  const introAlpha = (now, delay, duration) => smooth(((now - introStart) / 1000 - delay) / duration);
   const avatarImg = new Image();
   let hasAvatar = false;
   avatarImg.onload = () => { hasAvatar = true; draw(); };
@@ -196,7 +201,8 @@
         size: rnd(.46, 1.22) * (isMobile ? .82 : 1),
         c: Math.floor(Math.random() * palette().leaf.length),
         shade: rnd(.58, .96), phase: rnd(0, TAU),
-        glow: Math.random() < .16
+        glow: Math.random() < .16,
+        grow: Math.pow(clamp((y + .18) / 1.22, 0, 1), 1.35) * .80 + (ang / TAU) * .10 + Math.random() * .07
       });
     }
     ribbon = [];
@@ -346,9 +352,12 @@
     }
   }
 
-  function drawBaseGlow(t) {
+  function drawBaseGlow(t, now) {
     const baseY = cy + unit * .02;
+    const baseA = introAlpha(now, .02, .50);
+    if (baseA <= 0) return;
     ctx.save();
+    ctx.globalAlpha = baseA;
     const g = ctx.createRadialGradient(cx, baseY, 0, cx, baseY, unit * .72);
     const pulse = 1 + .18 * Math.sin(t * 1.8 * motion);
     g.addColorStop(0, `rgba(125,225,235,${(.18 * pulse).toFixed(3)})`);
@@ -374,14 +383,26 @@
     ctx.restore();
   }
 
-  function drawTree(t) {
+  function drawTree(t, now) {
     const pal = palette();
+    const intro = introProgress(now);
     const sorted = treePoints.map(p => ({ p, s: project(p) })).sort((a,b) => a.s.rz - b.s.rz);
     ctx.save();
     for (const { p, s } of sorted) {
+    const reveal = smooth((intro - p.grow) / .085);
+      if (reveal <= 0) continue;
       const tw = S.twinkle ? (.66 + .34 * Math.sin(t * (2.4 + p.c * .35) * motion + p.phase)) : 1;
-      const alpha = clamp(p.shade * (.72 + .28 * s.depth) * tw, .18, 1);
+      const alpha = clamp(p.shade * (.72 + .28 * s.depth) * tw * reveal, .18 * reveal, 1);
       const r = Math.max(.28, p.size * s.depth * unit / 460);
+      if (reveal < 1) {
+        const spread = (1 - reveal) * unit * (.35 + p.y * .55);
+        const drift = Math.sin(p.phase + t * 1.4) * spread * .32;
+        ctx.fillStyle = hexAlpha(pal.leaf[p.c], alpha * .75);
+        ctx.beginPath();
+        ctx.arc(s.x + Math.cos(p.phase) * spread + drift, s.y - spread * .42, r * (.65 + reveal * .35), 0, TAU);
+        ctx.fill();
+        continue;
+      }
       ctx.fillStyle = hexAlpha(pal.leaf[p.c], alpha);
       if (p.glow && r > .8) { ctx.shadowBlur = r * 3.4; ctx.shadowColor = pal.glow; }
       else ctx.shadowBlur = 0;
@@ -391,45 +412,65 @@
 
     // Glowing spiral ribbon
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (let pass = 0; pass < 2; pass++) {
-      ctx.beginPath();
-      let started = false;
-      for (const pt of ribbon) {
-        const s = projectRibbon(pt);
-        if (!started) { ctx.moveTo(s.x, s.y); started = true; }
-        else ctx.lineTo(s.x, s.y);
+    const ribbonEnd = intro * (ribbon.length - 1);
+    if (ribbonEnd > 1) {
+      for (let pass = 0; pass < 2; pass++) {
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i <= Math.floor(ribbonEnd); i++) {
+          const pt = ribbon[i];
+          const s = projectRibbon(pt);
+          if (!started) { ctx.moveTo(s.x, s.y); started = true; }
+          else ctx.lineTo(s.x, s.y);
+        }
+        const endS = projectRibbon(ribbon[Math.floor(ribbonEnd)]);
+        const frac = ribbonEnd - Math.floor(ribbonEnd);
+        if (frac > 0) {
+          const nextS = projectRibbon(ribbon[Math.min(ribbon.length - 1, Math.floor(ribbonEnd) + 1)]);
+          ctx.lineTo(lerp(endS.x, nextS.x, frac), lerp(endS.y, nextS.y, frac));
+        }
+        const shimmer = .72 + .20 * Math.sin(t * 2.2 * motion);
+        ctx.strokeStyle = pass === 0 ? 'rgba(175,240,255,.20)' : `rgba(235,253,255,${shimmer.toFixed(3)})`;
+        ctx.lineWidth = pass === 0 ? 5.5 : 1.45;
+        ctx.shadowBlur = pass === 0 ? 16 : 8;
+        ctx.shadowColor = '#a8f0ff';
+        ctx.stroke();
       }
-      const shimmer = .72 + .20 * Math.sin(t * 2.2 * motion);
-      ctx.strokeStyle = pass === 0 ? 'rgba(175,240,255,.20)' : `rgba(235,253,255,${shimmer.toFixed(3)})`;
-      ctx.lineWidth = pass === 0 ? 5.5 : 1.45;
-      ctx.shadowBlur = pass === 0 ? 16 : 8;
-      ctx.shadowColor = '#a8f0ff';
-      ctx.stroke();
-    }
-    // Traveling light pulse along the spiral ribbon
-    const pulseT = (t * .10 * motion) % 1, span = .085;
-    ctx.beginPath();
-    let lit = false;
-    for (const pt of ribbon) {
-      let d = pt.t - pulseT; if (d < 0) d += 1;
-      if (d <= span) {
-        const s = projectRibbon(pt);
-        if (!lit) { ctx.moveTo(s.x, s.y); lit = true; }
-        else ctx.lineTo(s.x, s.y);
+      // Traveling light pulse along the spiral ribbon
+      if (intro < 1) {
+        const head = projectRibbon(ribbon[Math.floor(ribbonEnd)]);
+        ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.shadowBlur = 22; ctx.shadowColor = '#c9f8ff';
+        ctx.beginPath(); ctx.arc(head.x, head.y, 2.6, 0, TAU); ctx.fill();
+        ctx.shadowBlur = 0;
+      } else {
+        const pulseT = (t * .10 * motion) % 1, span = .085;
+        ctx.beginPath();
+        let lit = false;
+        for (const pt of ribbon) {
+          let d = pt.t - pulseT; if (d < 0) d += 1;
+          if (d <= span) {
+            const s = projectRibbon(pt);
+            if (!lit) { ctx.moveTo(s.x, s.y); lit = true; }
+            else ctx.lineTo(s.x, s.y);
+          }
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 2.6;
+        ctx.shadowBlur = 22; ctx.shadowColor = '#c9f8ff'; ctx.stroke();
+        ctx.shadowBlur = 0;
       }
     }
-    ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 2.6;
-    ctx.shadowBlur = 22; ctx.shadowColor = '#c9f8ff'; ctx.stroke();
-    ctx.shadowBlur = 0;
 
     // Colored bells / gifts / snowflakes on the ribbon
     for (const o of ornaments) {
+      const show = smooth((intro - o.t * .84 - .08) / .08);
+      if (show <= 0) continue;
       const s = projectRibbon(o);
       const tw = S.twinkle ? .52 + .48 * Math.sin(t * 3.6 * motion + o.phase) : 1;
-      const r = o.size * unit * s.depth * (S.twinkle ? 1 + .18 * Math.sin(t * 3.6 * motion + o.phase) : 1);
+      const r = o.size * unit * s.depth * show * (S.twinkle ? 1 + .18 * Math.sin(t * 3.6 * motion + o.phase) : 1);
       ctx.save();
       ctx.translate(s.x, s.y + r * .6);
-      ctx.shadowBlur = 9 * tw; ctx.shadowColor = pal.light[o.c];
+      ctx.globalAlpha = show;
+      ctx.shadowBlur = 9 * tw * show; ctx.shadowColor = pal.light[o.c];
       if (o.kind === 0) { // bell
         ctx.fillStyle = hexAlpha(pal.light[o.c], .9 * tw);
         ctx.beginPath(); ctx.arc(0, 0, r * .62, Math.PI, 0); ctx.lineTo(r * .78, r * .45); ctx.lineTo(-r * .78, r * .45); ctx.closePath(); ctx.fill();
@@ -450,8 +491,12 @@
     }
 
     // Four-point top star
-    const top = project({ x:0, y:1.0, z:0 });
-    drawStar(top.x, top.y - unit * .024 * top.depth, unit * .058 * top.depth, t, pal.glow);
+    const starA = smooth((intro - .88) / .12);
+    if (starA > 0) {
+      const top = project({ x:0, y:1.0, z:0 });
+      ctx.globalAlpha = starA;
+      drawStar(top.x, top.y - unit * .024 * top.depth, unit * .058 * top.depth * starA, t, pal.glow);
+    }
     ctx.restore();
   }
 
@@ -476,11 +521,14 @@
     ctx.restore();
   }
 
-  function drawSleigh(t) {
+  function drawSleigh(t, now) {
+    const a = introAlpha(now, 8.8, 1.0);
+    if (a <= 0) return;
     const x = cx + unit * .30 + Math.sin(t * .55 * motion) * unit * .022;
     const y = cy - unit * 1.12 + Math.sin(t * 1.45 * motion) * unit * .020;
     const s = unit * .00068;
     ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(t * 1.45 * motion) * .022); ctx.scale(s, s);
+    ctx.globalAlpha = a;
     ctx.strokeStyle = 'rgba(240,250,255,.92)'; ctx.fillStyle = 'rgba(225,245,255,.58)'; ctx.lineWidth = 4.5;
     ctx.shadowBlur = 16; ctx.shadowColor = 'rgba(180,235,250,.75)';
     ctx.beginPath(); ctx.moveTo(-72,20); ctx.lineTo(58,20); ctx.quadraticCurveTo(80,20,74,-8); ctx.lineTo(26,-8); ctx.quadraticCurveTo(8,-38,-28,-20); ctx.lineTo(-70,-14); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -514,8 +562,11 @@
     }
   }
 
-  function drawOverlay(t) {
+  function drawOverlay(t, now) {
     const mobile = isMobile;
+    const titleA = introAlpha(now, 8.4, 1.0);
+    const cardA = introAlpha(now, 9.0, 1.0);
+    if (titleA <= 0) return;
     const panelOpen = !$('panel').classList.contains('closed');
     const shift = !mobile && panelOpen ? -W * .04 : 0;
     const baseX = cx + shift;
@@ -524,6 +575,7 @@
     const titleY = mobile ? cy + unit * .40 : cy - unit * .36;
     const titleX = mobile ? W * .5 : baseX + unit * 1.20;
     ctx.save();
+    ctx.globalAlpha = titleA;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = `italic 400 ${Math.round(unit * (mobile ? .095 : .108))}px Georgia, "Times New Roman", serif`;
     ctx.lineJoin = 'round';
@@ -538,6 +590,8 @@
     const avY = titleY + unit * (mobile ? .20 : .24);
     const avR = unit * (mobile ? .068 : .072);
     const avPulse = 3 + Math.sin(t * 2 * motion) * 1.5;
+    if (cardA <= 0) return;
+    ctx.globalAlpha = cardA;
     if (hasAvatar) {
       ctx.save();
       ctx.shadowBlur = 22; ctx.shadowColor = 'rgba(150,235,245,.6)';
@@ -603,11 +657,11 @@
     const t = now / 1000;
     if (S.spin && !dragging) rotY += dt * .42 * motion;
     drawBackground(t, isMobile);
-    drawBaseGlow(t);
-    drawTree(t);
-    drawSleigh(t);
+    drawBaseGlow(t, now);
+    drawTree(t, now);
+    drawSleigh(t, now);
     drawSnow(t, dt);
-    drawOverlay(t);
+    drawOverlay(t, now);
   }
   function loop(now) { draw(now); requestAnimationFrame(loop); }
 
